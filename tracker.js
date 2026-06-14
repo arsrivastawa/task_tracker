@@ -10,18 +10,26 @@ const chalk = require("chalk");
 
 const db = new sqlite3.Database("./tracker.db");
 
-
 db.serialize(() => {
   db.run(`
         CREATE TABLE IF NOT EXISTS tasks (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            running INTEGER DEFAULT 1,
+            name TEXT NOT NULL UNIQUE,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    `);
+});
+
+db.serialize(() => {
+  db.run(`
+        CREATE TABLE IF NOT EXISTS task_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id INTEGER,
             start_time TEXT NOT NULL,
             end_time TEXT,
             duration INTEGER DEFAULT 0,
 
-            FOREIGN KEY(task_id)
+            FOREIGN KEY(task_id) REFERENCES tasks(id)
         )
     `);
 });
@@ -37,34 +45,193 @@ function formatDuration(minutes) {
 
 // ================= START =================
 
-function startTask(taskName) {
-  db.get("SELECT * FROM tasks WHERE running = 1", [], (err, row) => {
+function startTask(taskId) {
+  db.get(`SELECT * FROM tasks WHERE id=?`, [taskId], (err, task) => {
     if (err) {
       console.log(err.message);
       return;
     }
 
-    if (row) {
-      console.log(chalk.red(`Task already running: ${row.name}`));
+    if (!task) {
+      console.log(chalk.yellow(`Task not found: ${taskId}`));
       return;
     }
 
-    db.run(
+    db.get(
       `
-                INSERT INTO tasks(name,start_time)
-                VALUES (?,?)
-                `,
-      [taskName, new Date().toISOString()],
-      (err) => {
+        SELECT
+          t.name,
+          ts.start_time
+        FROM tasks t
+        JOIN task_sessions ts
+          ON t.id = ts.task_id
+        WHERE ts.end_time IS NULL
+        LIMIT 1
+        `,
+      [],
+      (err, runningTask) => {
         if (err) {
           console.log(err.message);
           return;
         }
 
-        console.log(chalk.green(`Started: ${taskName}`));
+        if (runningTask) {
+          console.log(chalk.red(`Task already running: ${runningTask.name}`));
+          return;
+        }
+
+        db.run(
+          `
+            INSERT INTO task_sessions(
+              task_id,
+              start_time
+            )
+            VALUES (?,?)
+            `,
+          [taskId, new Date().toISOString()],
+          function (err) {
+            if (err) {
+              console.log(err.message);
+              return;
+            }
+
+            console.log(chalk.green(`Started: ${task.name}`));
+
+            console.log(`Session ID: ${this.lastID}`);
+          },
+        );
       },
     );
   });
+}
+
+// ================= ADD MANUALLY =================
+
+function addManual(taskId, startTime, endTime) {
+  db.get(`SELECT * FROM tasks WHERE id=?`, [taskId], (err, task) => {
+    if (err) {
+      console.log(err.message);
+      return;
+    }
+
+    if (!task) {
+      console.log(chalk.yellow(`Task not found: ${taskId}`));
+      return;
+    }
+
+    const today = dayjs().format("YYYY-MM-DD");
+
+    const start = new Date(`${today}T${startTime}:00`);
+    const end = new Date(`${today}T${endTime}:00`);
+
+    if (isNaN(start) || isNaN(end)) {
+      console.log(chalk.red("Invalid time format. Use HH:mm"));
+      return;
+    }
+
+    if (end <= start) {
+      console.log(chalk.red("End time must be after start time"));
+      return;
+    }
+
+    const duration = Math.floor((end - start) / 60000);
+
+    db.run(
+      `
+        INSERT INTO task_sessions(
+          task_id,
+          start_time,
+          end_time,
+          duration
+        )
+        VALUES (?, ?, ?, ?)
+        `,
+      [taskId, start.toISOString(), end.toISOString(), duration],
+      function (err) {
+        if (err) {
+          console.log(err.message);
+          return;
+        }
+
+        console.log(chalk.green(`Added manual session for ${task.name}`));
+
+        console.log(`Duration: ${formatDuration(duration)}`);
+      },
+    );
+  });
+}
+
+// ================= ADD TASK =================
+
+function addTask(taskname) {
+  db.run(
+    `
+        INSERT INTO tasks(name,created_at)
+        VALUES (?,?)
+    `,
+    [taskname, new Date().toISOString()],
+    (err) => {
+      if (err) {
+        console.log(err.message);
+        return;
+      }
+
+      console.log(chalk.green(`Task added: ${taskname}`));
+    },
+  );
+}
+
+// ================= LIST TASKS =================
+
+function listTasks() {
+  db.all(
+    `
+        SELECT *
+        FROM tasks
+        ORDER BY created_at ASC
+        `,
+    [],
+    (err, rows) => {
+      if (!rows.length) {
+        console.log(chalk.yellow("No tasks found."));
+        return;
+      }
+
+      const table = new Table({
+        head: ["#", "Task", "Created At"],
+        colWidths: [5, 35, 25],
+      });
+
+      rows.forEach((task, idx) => {
+        table.push([task.id, task.name, task.created_at]);
+      });
+
+      console.log("");
+      console.log(chalk.green("Task List"));
+      console.log(table.toString());
+      console.log("");
+    },
+  );
+}
+
+// ================= DELETE TASK =================
+
+function deleteTask(taskId) {
+  db.run(
+    `
+        DELETE FROM tasks
+        WHERE id=?
+        `,
+    [taskId],
+    (err) => {
+      if (err) {
+        console.log(err.message);
+        return;
+      }
+
+      console.log(chalk.green(`Task deleted: ${taskId}`));
+    },
+  );
 }
 
 // ================= STOP =================
@@ -72,14 +239,23 @@ function startTask(taskName) {
 function stopTask() {
   db.get(
     `
-        SELECT *
-        FROM tasks
+        SELECT
+        ts.id,
+        t.name,
+        ts.start_time
+        FROM task_sessions ts
+        JOIN tasks t
+            ON ts.task_id = t.id
         WHERE end_time IS NULL
-        ORDER BY id DESC
+        ORDER BY ts.id DESC
         LIMIT 1
         `,
     [],
     (err, task) => {
+      if (err) {
+        console.log(err);
+        return;
+      }
       if (!task) {
         console.log(chalk.yellow("No active task."));
         return;
@@ -93,7 +269,7 @@ function stopTask() {
 
       db.run(
         `
-                UPDATE tasks
+                UPDATE task_sessions
                 SET end_time=?,
                     duration=?
                 WHERE id=?
@@ -114,14 +290,24 @@ function stopTask() {
 function currentTask() {
   db.get(
     `
-        SELECT *
-        FROM tasks
-        WHERE end_time IS NULL
-        ORDER BY id DESC
-        LIMIT 1
+        SELECT
+        ts.id,
+        t.name,
+        ts.start_time,
+        ts.duration
+        FROM task_sessions ts
+        JOIN tasks t
+            ON ts.task_id = t.id
+        WHERE ts.end_time IS NULL
+        LIMIT 1;
         `,
     [],
     (err, task) => {
+      if (err) {
+        console.log(err);
+        return;
+      }
+
       if (!task) {
         console.log(chalk.yellow("No running task."));
         return;
@@ -149,14 +335,24 @@ function dailyReport() {
 
   db.all(
     `
-        SELECT *
-        FROM tasks
-        WHERE DATE(start_time)=?
-        ORDER BY start_time ASC
+        SELECT
+            t.id,
+            t.name,
+            SUM(ts.duration) AS duration
+        FROM task_sessions ts
+        JOIN tasks t
+            ON ts.task_id = t.id
+        WHERE DATE(ts.start_time, 'localtime') = ?
+        GROUP BY t.id, t.name
+        ORDER BY duration DESC
         `,
     [today],
     (err, rows) => {
-      if (!rows.length) {
+      if (err) {
+        console.log(err);
+        return;
+      }
+      if (rows && !rows.length) {
         console.log(chalk.yellow("No tasks found today."));
         return;
       }
@@ -171,15 +367,15 @@ function dailyReport() {
       rows.forEach((task, idx) => {
         total += task.duration;
 
-        table.push([idx + 1, task.name, formatDuration(task.duration), "✓"]);
+        table.push([idx + 1, task.name, formatDuration(task.duration), "[✓]"]);
       });
 
       console.log("");
-      console.log(chalk.green(`Date: ${dayjs().format("ddd, DD MMM YYYY")}`));
+      console.log(chalk.white(`Date: ${dayjs().format("ddd, DD MMM YYYY")}`));
 
       console.log(table.toString());
 
-      console.log(chalk.blue(`DAY TOTAL: ${formatDuration(total)}`));
+      console.log(chalk.white(`DAY TOTAL: ${formatDuration(total)}`));
 
       console.log("");
     },
@@ -261,7 +457,21 @@ program
   .description("Productivity Tracker CLI")
   .version("1.0.0");
 
-program.command("start <task>").description("Start a task").action(startTask);
+program.command("start <taskId>").description("Start a task").action(startTask);
+
+program.command("add <taskName>").description("Add new task").action(addTask);
+
+program.command("list").description("List all tasks").action(listTasks);
+
+program
+  .command("manual <taskId> <startTime> <endTime>")
+  .description("Add a completed session manually")
+  .action(addManual);
+
+program
+  .command("delete <taskId>")
+  .description("Delete a task")
+  .action(deleteTask);
 
 program.command("stop").description("Stop current task").action(stopTask);
 
