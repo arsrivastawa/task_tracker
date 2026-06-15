@@ -8,7 +8,7 @@ const chalk = require("chalk");
 
 // ================= DATABASE =================
 
-const db = new sqlite3.Database("./tracker.db");
+const db = new sqlite3.Database("/home/arsrivastawa/task-tracker/tracker.db");
 
 db.serialize(() => {
   db.run(`
@@ -330,8 +330,22 @@ function currentTask() {
 
 // ================= REPORT =================
 
-function dailyReport() {
-  const today = dayjs().format("YYYY-MM-DD");
+function dailyReport(dateStr) {
+  let reportDate;
+
+  if (dateStr) {
+    const [day, month, year] = dateStr.split("-");
+    reportDate = `${year}-${month}-${day}`;
+
+    if (!/^\d{2}-\d{2}-\d{4}$/.test(dateStr)) {
+      console.log("Invalid date format");
+      return;
+    }
+  } else {
+    reportDate = dayjs().format("YYYY-MM-DD");
+  }
+
+  //   const today = dayjs().format("YYYY-MM-DD");
 
   db.all(
     `
@@ -346,33 +360,32 @@ function dailyReport() {
         GROUP BY t.id, t.name
         ORDER BY duration DESC
         `,
-    [today],
+    [reportDate],
     (err, rows) => {
       if (err) {
         console.log(err);
         return;
       }
       if (rows && !rows.length) {
-        console.log(chalk.yellow("No tasks found today."));
+        console.log(chalk.yellow("No tasks found for the specified date."));
         return;
       }
 
       let total = 0;
 
       const table = new Table({
-        head: ["#", "Task", "Duration", "Done"],
-        colWidths: [5, 35, 15, 10],
+        head: ["#", "Task", "Duration"],
+        colWidths: [5, 35, 15],
       });
 
       rows.forEach((task, idx) => {
         total += task.duration;
 
-        table.push([idx + 1, task.name, formatDuration(task.duration), "[✓]"]);
+        table.push([idx + 1, task.name, formatDuration(task.duration)]);
       });
 
       console.log("");
-      console.log(chalk.white(`Date: ${dayjs().format("ddd, DD MMM YYYY")}`));
-
+      console.log(chalk.white(`Date: ${reportDate}`));
       console.log(table.toString());
 
       console.log(chalk.white(`DAY TOTAL: ${formatDuration(total)}`));
@@ -480,7 +493,10 @@ program
   .description("Show current running task")
   .action(currentTask);
 
-program.command("report").description("Today's report").action(dailyReport);
+program
+  .command("report [date]")
+  .description("Today's report")
+  .action(dailyReport);
 
 program.command("weekly").description("Weekly report").action(weeklyReport);
 
