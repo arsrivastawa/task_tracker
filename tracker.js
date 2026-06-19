@@ -285,6 +285,50 @@ function stopTask() {
   );
 }
 
+// ================= REMOVE TASK SESSION BY DATE =================
+
+function removeTaskSessionByDate(taskId, dateStr) {
+  const [day, month, year] = dateStr.split("-");
+  const targetDate = `${year}-${month}-${day}`;
+
+  if (!taskId) {
+    console.log("Invalid task ID");
+    return;
+  }
+
+  if (!/^\d{2}-\d{2}-\d{4}$/.test(dateStr)) {
+    console.log("Invalid date format");
+    return;
+  }
+
+  db.run(
+    `
+        DELETE FROM task_sessions
+        WHERE DATE(start_time, 'localtime') = ?
+        AND task_id = ?
+        `,
+    [targetDate, taskId],
+    function (err) {
+      if (err) {
+        console.log(err.message);
+        return;
+      }
+
+      if (this.changes === 0) {
+        console.log(
+          chalk.yellow("No task sessions found for the specified date."),
+        );
+      } else {
+        console.log(
+          chalk.green(
+            `Deleted ${this.changes} task session(s) for ${dateStr}.`,
+          ),
+        );
+      }
+    },
+  );
+}
+
 // ================= CURRENT =================
 
 function currentTask() {
@@ -473,6 +517,11 @@ program
 program.command("start <taskId>").description("Start a task").action(startTask);
 
 program.command("add <taskName>").description("Add new task").action(addTask);
+
+program
+  .command("rts <taskId> <date>")
+  .description("Remove task session by date")
+  .action(removeTaskSessionByDate);
 
 program.command("list").description("List all tasks").action(listTasks);
 
