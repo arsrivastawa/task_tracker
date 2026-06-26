@@ -419,7 +419,7 @@ function dailyReport(dateStr) {
 
       const table = new Table({
         head: ["#", "Task", "Duration"],
-        colWidths: [5, 35, 15],
+        colWidths: [5, 45, 15],
       });
 
       rows.forEach((task, idx) => {
